@@ -122,9 +122,18 @@ Announce a short release summary:
 
 **Gate (the one approval gate):** Otherwise, ask the user to confirm the upgrade from `<installed>` to `<target>` before advancing. This is the only routine approval gate; after this yes, Phases 2-8 run automatically and only stop on anomalies.
 
-### Phase 2 — Release-notes pre-check (soft, non-blocking)
+### Phase 2 — Score + release-notes pre-check (soft, non-blocking)
 
-Fetch release notes for the version range from current to target (multiple point releases may be involved). Skim for BREAKING changes, deprecations, or migration steps. Summarize anything flagged in 1-3 bullets.
+Two sub-checks, run in order. Both are non-blocking; they only stop on anomalies.
+
+**2a. Stability score (default: load `openclaw-release-watch`).** Before reading release notes, get an out-of-band stability signal. If the `openclaw-release-watch` skill is present in the skill registry, run its `scripts/check.sh` (read-only, no flags) to fetch the combined stability score from the skill's sources (default: Agent Watch + IsItStable, conservatively combined; see `playbooks/scoring.md` in that skill for the combine rules). The verdict (`update` / `warn` / `hold` / `block` / `wait`) is a *gate*, not a replacement for this skill's pipeline.
+
+- If verdict is `block` or `hold`: stop and surface it before continuing — the user may want to bail out regardless of release-note contents.
+- If verdict is `wait` (collecting_signal, brand-new release): mention it and proceed; the 3-hour hold is a soft signal, not a hard stop.
+- If verdict is `update` or `warn`: proceed.
+- If `openclaw-release-watch` is not installed, skip 2a silently and continue with 2b. The skill must not block on a missing sibling.
+
+**2b. Release notes.** Fetch release notes for the version range from current to target (multiple point releases may be involved). Skim for BREAKING changes, deprecations, or migration steps. Summarize anything flagged in 1-3 bullets.
 
 **Gate (anomaly-only):** If BREAKING changes or deprecations are flagged in the version range, stop and surface them before continuing — the user may want to bail out. Otherwise auto-advance to Phase 3; the summary is informational and the user can read it after the fact in the Phase 8 highlights.
 
@@ -245,6 +254,8 @@ Read only the file that matches the phase you're in:
 - `playbooks/post-update-highlights.md` -> release-notes source, version-range enumeration, inventory intersection, output shape.
 - `playbooks/rollback.md` -> rollback ladder: `openclaw update --tag <previous>`, restore config from backup, restart sequence for the user.
 - `playbooks/upgrade-history.md` -> shipped format template; actual entries live in `$REPO_ROOT/local/memory/upgrade-history.md` (gitignored, per-user).
+
+For the Phase 2a stability-score check, load the sibling skill `openclaw-release-watch` (or run its `scripts/check.sh` directly if the skill registry doesn't have it). If the skill is absent, skip 2a silently and continue with 2b.
 
 ## Quality rules
 
