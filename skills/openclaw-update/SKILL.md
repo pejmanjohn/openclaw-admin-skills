@@ -126,7 +126,7 @@ Announce a short release summary:
 
 Two sub-checks, run in order. Both are non-blocking; they only stop on anomalies.
 
-**2a. Stability score (default: load `openclaw-release-watch`).** Before reading release notes, get an out-of-band stability signal. If the `openclaw-release-watch` skill is present in the skill registry, run its `scripts/check.sh` (read-only, no flags) to fetch the Agent Watch score for the target version. The verdict (`update` / `warn` / `hold` / `block` / `wait`) is a *gate*, not a replacement for this skill's pipeline.
+**2a. Stability score (default: load `openclaw-release-watch`).** Before reading release notes, get an out-of-band stability signal. If the `openclaw-release-watch` skill is present in the skill registry, run its `scripts/check.sh` (read-only, no flags) to fetch the combined stability score from the skill's sources (default: Agent Watch + IsItStable, conservatively combined; see `playbooks/scoring.md` in that skill for the combine rules). The verdict (`update` / `warn` / `hold` / `block` / `wait`) is a *gate*, not a replacement for this skill's pipeline.
 
 - If verdict is `block` or `hold`: stop and surface it before continuing — the user may want to bail out regardless of release-note contents.
 - If verdict is `wait` (collecting_signal, brand-new release): mention it and proceed; the 3-hour hold is a soft signal, not a hard stop.
