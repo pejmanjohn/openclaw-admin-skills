@@ -1,44 +1,67 @@
 # Scoring reference
 
-Agent Watch grades every OpenClaw and Hermes Agent release on a 0-10 real-world stability scale. The mapping the skill uses mirrors the published bands exactly:
+OpenClaw release-watch combines two independent scoring services and a CVE hard gate. Defaults are conservative; the design intent is that the gate says no unless the evidence is clear.
 
-| Agent Watch band | Score range | Skill decision | Meaning |
-|------------------|-------------|----------------|---------|
-| STABLE           | 8.2 - 10    | `update`       | Low observed release risk; safe to install. |
-| MOSTLY STABLE    | 6.8 - 8.1   | `warn`         | Real issues exist but signal points away from broad breakage. |
-| MIXED            | 5.2 - 6.7   | `hold`         | Enough risk signal to check affected workflows first. |
-| RISKY            | 3.5 - 5.1   | `block`        | Core or broad failures present in the issue stream. |
-| UNSTABLE         | 0 - 3.4     | `block`        | Severe / broad / core signals dominate. |
-| COLLECTING SIGNAL| 5.0 (held)  | `wait`         | Brand-new release; held neutral for the first 3 hours. |
+## Sources
 
-Source: Agent Watch "How it works" — https://agentwatch.aicompass.dev/
+- **Agent Watch** — `https://agentwatch.aicompass.dev/api/projects/openclaw`. Per-version `stability.score` (0-10) and `stability.grade`. Score is the impact-weighted issue signal blended with signed-in community ratings.
+- **IsItStable** — `https://isitstable.iclaw.digital/api/public`. Per-version `score` (0-10), `band` (`solid` / `ok` / `caution` / `weak` / `skip` / `wait`), `status` (`eligible` / `skip-cve` / ...), and a free-text `reason` string ("latest — stood 2.3d with no hotfix, 2 betas baked, net-fixing visible bugs"). Carries a CVE flag that Agent Watch does not.
+
+## Combining the two scores
+
+Three modes are supported; default is `conservative`:
+
+| Mode          | Behavior                                      | Use when |
+|---------------|-----------------------------------------------|----------|
+| `conservative`| `min(agentwatch_score, isitstable_score)`     | Gate skills (default). One source disagreeing is enough to hold. |
+| `average`     | `(aw + is) / 2` when both available           | Single-number dashboards, when the two sources are weighted equally. |
+| `max`         | `max(aw, is)`                                 | "Best case" advisory only. Do not use for auto-apply. |
+
+Override per-run: `OW_SCORING_MODE=conservative|average|max`.
+
+On the current latest release the two sources disagree on score (Agent Watch 8.4, IsItStable 9.4) and the conservative combined score is 8.4 — still above the `update` threshold of 8.2, so the verdict is `update`. If a future release is rated stable by one source and risky by the other, the conservative combined score will reflect the lower of the two and the verdict will drop to `warn` or `hold` accordingly.
+
+## Decision bands
+
+After combining, the score is mapped to a decision word:
+
+| Combined score | Decision | Meaning |
+|----------------|----------|---------|
+| `>= 8.2`       | `update` | STABLE — safe to install. |
+| `6.8 - 8.1`    | `warn`   | MOSTLY STABLE — real issues exist, signal points away from broad breakage. |
+| `5.2 - 6.7`    | `hold`   | MIXED — check affected workflows first. |
+| `3.5 - 5.1`    | `block`  | RISKY — refuse to apply. |
+| `< 3.5`        | `block`  | UNSTABLE — refuse to apply. |
+| `null`         | `wait`   | No numeric score available; one source may be down. |
+| `state = collecting_signal` (Agent Watch) | `wait` | Brand-new release; held neutral for ~3 hours. |
+| `status = skip-cve` (IsItStable)        | `block`| **Hard gate**: vulnerable to a known CVE; do not install regardless of score. |
+
+The CVE hard gate is a separate override; a release with `status: "skip-cve"` always returns `block`, even if the combined score would otherwise be `update`.
 
 ## Override env vars
 
-All thresholds are env-overridable for a single run:
+All thresholds and source behavior are env-overridable for a single run:
 
 ```bash
-OW_UPDATE_MIN_SCORE=7.5   # lower the bar for "update" (default 8.2)
-OW_WARN_MIN_SCORE=6.0     # lower the bar for "warn"
-OW_HOLD_MIN_SCORE=4.5     # lower the bar for "hold"
-OW_BLOCK_BELOW=2.0        # stricter block threshold
-OW_APPLY_ON_WARN=1        # --apply will also apply on 'warn'
-OW_SKIP_PRERELEASE=0      # consider beta/rc/dev tags
+OW_SCORING_MODE=conservative   # default
+OW_UPDATE_MIN_SCORE=7.5        # default 8.2
+OW_WARN_MIN_SCORE=6.0          # default 6.8
+OW_HOLD_MIN_SCORE=4.5          # default 5.2
+OW_BLOCK_BELOW=2.0             # default 3.5
+OW_APPLY_ON_WARN=1             # default 0
+OW_SKIP_PRERELEASE=0           # default 1
+OW_OW_DISABLE_ISITSTABLE=1     # default 0 (use Agent Watch only; isitstable becomes a no-op)
 scripts/check.sh --apply --yes
 ```
 
-## Inputs Agent Watch uses
+## Source-attribution
 
-- Each GitHub issue is classified for: sentiment, severity, impact scope, affected functionality, estimated affected user share, duplicate clustering, workaround status.
-- Core CLI / gateway / agent failures weigh more than niche adapter or provider-specific issues.
-- The score starts from impact-weighted issue risk, discounts confirmed workarounds and duplicate clusters, then blends in signed-in community ratings.
-- Brand-new releases sit at neutral 5 for the first 3 hours.
-- Once the next 3 versions ship, older scores are frozen against the latest input change.
-- Updated every 20 minutes.
+- Agent Watch "How it works" — https://agentwatch.aicompass.dev/
+- IsItStable "What this score means" — embedded on the per-package detail page
 
 ## Known limitations
 
-- Only Agent Watch is polled. `isitstable.iclaw.digital` is a client-side SPA with no public API endpoint; including it would require headless rendering.
-- The decision rules are a thin layer over Agent Watch's published bands. They do not re-classify issues or call GitHub.
-- The skill does not parse the release-notes body for breaking changes; `openclaw-update` Phase 2 (release-notes pre-check) covers that.
+- The decision rules do not re-classify issues or call GitHub. They are a thin layer over what the two services publish.
 - The apply path (`scripts/check.sh --apply`) is a thin wrapper around `openclaw update`. For full safety phases (preflight inventory, backup, post-update gates, highlights), load `openclaw-update` and let it run the 8-phase pipeline.
+- If only one of the two sources is reachable, the other is treated as missing and the combine falls back to the available one. The state file records which source was used and any error from the missing one.
+- IsItStable exposes 10 releases of history; Agent Watch has more. The candidate picker is bounded by the smaller of the two windows.

@@ -951,7 +951,7 @@ class ReleaseWatchSkillMetadataTests(unittest.TestCase):
                 self.assertIn(heading, text)
 
     def test_scripts_exist_and_are_executable(self) -> None:
-        for name in ["check.sh", "fetch_agentwatch.py"]:
+        for name in ["check.sh", "fetch_agentwatch.py", "fetch_isitstable.py"]:
             with self.subTest(name=name):
                 p = self.SCRIPTS_DIR / name
                 self.assertTrue(p.is_file(), f"missing {p.relative_to(ROOT)}")
@@ -960,7 +960,12 @@ class ReleaseWatchSkillMetadataTests(unittest.TestCase):
 
     def test_scoring_playbook_exists_and_documents_thresholds(self) -> None:
         self.assertTrue(self.PLAYBOOK_PATH.is_file(), "missing playbooks/scoring.md")
-        text = self.PLAYBOOK_PATH.read_text()
-        for needle in ["8.2", "6.8", "5.2", "3.5", "OW_UPDATE_MIN_SCORE"]:
+        text = self.PLAYBOOK_PATH.read_text().lower()
+        for needle in ["8.2", "6.8", "5.2", "3.5", "ow_update_min_score", "conservative", "isitstable", "skip-cve"]:
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
+
+    def test_isitstable_fetcher_references_real_endpoint(self) -> None:
+        text = (self.SCRIPTS_DIR / "fetch_isitstable.py").read_text()
+        self.assertIn("isitstable.iclaw.digital/api/public", text)
+        self.assertIn("skip-cve", text)  # hard-gate keyword must be present

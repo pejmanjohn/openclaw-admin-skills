@@ -1,6 +1,6 @@
 ---
 name: openclaw-release-watch
-description: Use when the user wants to know if a new OpenClaw release is safe to install before running openclaw-update. Triggers on natural language like "is openclaw stable today", "should I update openclaw", "is there a new openclaw", "agent watch says", "stability score". Polls Agent Watch for the per-version stability score of every published OpenClaw release, picks the highest-scoring non-prerelease release newer than the running version, maps score to a decision (update / warn / hold / block / wait), and emits a one-line verdict plus a JSON state file. Read-only by default; with explicit --apply hands off to openclaw-update for the actual install.
+description: Use when the user wants to know if a new OpenClaw release is safe to install before running openclaw-update. Triggers on natural language like "is openclaw stable today", "should I update openclaw", "is there a new openclaw", "agent watch says", "stability score", "is it stable". Polls Agent Watch and IsItStable in parallel for the per-version stability score of every published OpenClaw release, combines the two scores under a conservative default (min), applies a CVE hard gate from IsItStable when present, picks the highest-scoring non-prerelease release newer than the running version, and maps the combined score to a decision (update / warn / hold / block / wait). Read-only by default; with explicit --apply hands off to openclaw-update for the actual install.
 ---
 
 # OpenClaw Release Watch
@@ -45,11 +45,13 @@ The result must contain both `local/` and `skills/` directories. Use `$REPO_ROOT
 
 ## What it does
 
-1. Calls the Agent Watch JSON API at `https://agentwatch.aicompass.dev/api/projects/openclaw` and parses the per-version `stability.score` and `stability.grade` for every published OpenClaw release.
+1. Calls **two** stability services in parallel: the Agent Watch JSON API at `https://agentwatch.aicompass.dev/api/projects/openclaw` and IsItStable at `https://isitstable.iclaw.digital/api/public`. Both return per-version scores for every published OpenClaw release, with overlapping but distinct signal (Agent Watch = impact-weighted issues + community ratings; IsItStable = risk gates + per-issue evidence + CVE status).
 2. Reads the running `openclaw` version from `openclaw --version` (or `openclaw -V`).
 3. Picks the candidate: the highest-scoring non-prerelease release strictly newer than the running version. If no release is newer, falls back to the most recent release as informational context.
-4. Maps the score to a decision using the bands Agent Watch itself publishes (see `playbooks/scoring.md`).
-5. Writes the result to `$REPO_ROOT/local/state/last-check.json` so future sessions and cron jobs can diff against it.
+4. **Combines the two scores** under `OW_SCORING_MODE` (default `conservative` = min). If the two services disagree, the lower score wins. See `playbooks/scoring.md` for the full mode table.
+5. Applies a **CVE hard gate** from IsItStable: any release with `status: "skip-cve"` returns `block` regardless of combined score.
+6. Maps the result to a decision (`update` / `warn` / `hold` / `block` / `wait`).
+7. Writes the result to `$REPO_ROOT/local/state/last-check.json` so future sessions and cron jobs can diff against it. The state file includes per-source scores and the IsItStable reason string for audit. On every run the prior `last-check.json` is rotated to `$REPO_ROOT/local/state/previous-check.json` and the new state file carries `previous_candidate_tag` and `is_new_release` fields so a cron can gate on "real version change" without having to manage the rotation itself.
 
 ## Decision bands
 
@@ -118,9 +120,10 @@ OW_SKIP_PRERELEASE=0 \
 
 Read only the file that matches the question you're trying to answer:
 
-- `playbooks/scoring.md` — full threshold table, override env vars, Agent Watch band source.
+- `playbooks/scoring.md` — full threshold table, override env vars, multi-source combination rules, CVE hard gate, source attribution.
 - `scripts/check.sh` — the entire skill in one shell script. Read it before changing the decision logic.
-- `scripts/fetch_agentwatch.py` — Agent Watch HTTP fetch + JSON normalization. The only place that touches the network.
+- `scripts/fetch_agentwatch.py` — Agent Watch HTTP fetch + JSON normalization.
+- `scripts/fetch_isitstable.py` — IsItStable HTTP fetch + JSON normalization. The two fetchers are siblings; do not let one depend on the other.
 
 ## Quality rules
 
@@ -133,8 +136,10 @@ Read only the file that matches the question you're trying to answer:
 
 ## Tooling/fallback notes
 
-- Agent Watch is the single signal source. `isitstable.iclaw.digital` is a client-side SPA with no public JSON endpoint, so it is not polled. If a future requirement brings it in, do it as a second source-of-truth vote, not a replacement.
-- If the Agent Watch fetch fails (network, 5xx, timeout), the script exits non-zero and writes no state. Do not retry from the skill; let the cron handle backoff.
+- **Two sources, not one.** Agent Watch and IsItStable are polled in parallel. Either going down is non-fatal; the remaining source drives the verdict and the state file records the outage.
+- **Conservative is the default.** `OW_SCORING_MODE=conservative` returns the min of the two scores. Switching to `average` or `max` weakens the gate; do not do that for the auto-apply path.
+- **CVE hard gate.** If IsItStable reports `status: "skip-cve"` for the candidate, the verdict is forced to `block`. Agent Watch does not surface CVE status, so the IsItStable contribution here is unique.
+- If both fetches fail (network, 5xx, timeout), the script exits non-zero and writes no state. Do not retry from the skill; let the cron handle backoff.
 - If Agent Watch reports `state: "collecting_signal"` for the latest release (brand-new, < 3 hours old), the verdict is `wait` regardless of score. The script handles this; do not override the gate from outside.
 - The shipped skill does not handle multi-gateway fan-out. The single-machine verdict is the right granularity for the decision layer; the apply layer (`openclaw-update`) is the one that does the multi-instance work.
 - If `openclaw` is not on `PATH`, the script logs a warning and falls back to the most-recent-release candidate. The verdict is still printed, but the "newer than running" comparison is skipped.
