@@ -134,7 +134,7 @@ Capture the active config path. Phase 3 (backup) copies this file verbatim.
 
 ### Legacy-state readiness (run BEFORE the gateway is stopped)
 
-Recent versions gate gateway and channel startup on legacy-state migrations that **`openclaw doctor --fix` does not perform**, even though its output tells you to run it. Each one fails closed at startup, and because the service writes stderr to `/dev/null` under launchd/systemd, the reason is invisible in the normal log. Catch them here, while the old version is still serving, rather than discovering them mid-restart.
+Recent versions gate gateway, channel, and message-dispatch startup on legacy-state migrations that **`openclaw doctor --fix` does not perform**, even though its output tells you to run it. Each one fails closed at startup, and because the service writes stderr to `/dev/null` under launchd/systemd, the reason is invisible in the normal log. Catch them here, while the old version is still serving, rather than discovering them mid-restart.
 
 Record each result in the snapshot under `legacy_state_gates`.
 
@@ -170,7 +170,28 @@ Any plugin reported as requiring consent, or as configured-but-not-installed, mu
 openclaw plugins install @openclaw/<id> --accept-capabilities
 ```
 
-**Gate:** If any of the three is unresolved, do them **before** Phase 5's restart — ideally as part of Phase 4, while the old gateway is still up. They are the difference between a clean restart and an outage. Note them in the release summary so the user knows extra steps are coming.
+**4. Legacy workspace setup state** — blocks *message dispatch* per workspace. The gateway starts and channels connect, so this one looks healthy until a real message arrives: inbound dispatch fails in single-digit milliseconds and the update is spooled for retry. Slash commands that do not touch a workspace still work, which makes it easy to misread as a model or auth problem:
+
+```bash
+sqlite3 ~/.openclaw/state/openclaw.sqlite "SELECT count(*) FROM workspace_setup_state;" 2>/dev/null
+```
+
+A count of `0` on an install that has configured agents means the migration has not run. Expect roughly one row per agent afterwards. The signature at dispatch time is:
+
+```
+telegram dispatch failed: Error: Legacy workspace setup state requires migration for <workspace>; run openclaw doctor --fix.
+```
+
+**5. Ownership generation stamp** — on a multi-agent fleet, check that the ownership marker was actually written:
+
+```bash
+openclaw config get agents.ownership 2>/dev/null
+openclaw agents bindings 2>/dev/null
+```
+
+Migrations that retire the legacy per-agent `default` marker are expected to stamp `agents.ownership` in its place. If the marker was retired but `agents.ownership` is unset, the fleet has no ownership generation: ambient operations — inbound channel routing included — fail closed with `AgentSelectionRequiredError`, and probe capability degrades to `read-only`. Confirm every configured channel also has a routing binding.
+
+**Gate:** If any of the five is unresolved, do them **before** Phase 5's restart — ideally as part of Phase 4, while the old gateway is still up. They are the difference between a clean restart and an outage. Note them in the release summary so the user knows extra steps are coming.
 
 ### Winning the state lock
 
