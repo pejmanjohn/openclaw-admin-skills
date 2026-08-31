@@ -132,6 +132,70 @@ openclaw config file
 
 Capture the active config path. Phase 3 (backup) copies this file verbatim.
 
+### Legacy-state readiness (run BEFORE the gateway is stopped)
+
+Recent versions gate gateway and channel startup on legacy-state migrations that **`openclaw doctor --fix` does not perform**, even though its output tells you to run it. Each one fails closed at startup, and because the service writes stderr to `/dev/null` under launchd/systemd, the reason is invisible in the normal log. Catch them here, while the old version is still serving, rather than discovering them mid-restart.
+
+Record each result in the snapshot under `legacy_state_gates`.
+
+**1. Legacy exec approvals** — blocks *channel* start (the gateway comes up, channels exit immediately and burn their retry budget):
+
+```bash
+test -f ~/.openclaw/exec-approvals.json && echo "PRESENT" || echo "clean"
+# if present, check whether it holds real rules:
+jq '{defaults, agents}' ~/.openclaw/exec-approvals.json 2>/dev/null
+openclaw config get tools.exec.mode 2>/dev/null
+```
+
+If the file exists with empty `defaults`/`agents` and `tools.exec.mode` is `full`, it gates nothing and can be moved aside during the update window. If it holds real rules, migrate them with `openclaw approvals set` rather than deleting.
+
+**2. Legacy session store** — blocks *gateway* start outright:
+
+```bash
+openclaw doctor --session-sqlite dry-run --session-sqlite-all-agents
+```
+
+Read the summary line. `N legacy entries, 0 sqlite entries` means the import has not run and startup **will** fail after the update. The migration is `--session-sqlite import`, not `--fix`.
+
+**3. Plugin capability consent** — a plugin that is enabled in config but unconsented crash-loops the gateway:
+
+```bash
+openclaw doctor --post-upgrade --json 2>/dev/null | jq '.findings[]? | select(.id | test("capab|consent"))'
+openclaw plugins list 2>/dev/null | grep -iE "consent|not installed"
+```
+
+Any plugin reported as requiring consent, or as configured-but-not-installed, must be installed with `--accept-capabilities` before the restart:
+
+```bash
+openclaw plugins install @openclaw/<id> --accept-capabilities
+```
+
+**Gate:** If any of the three is unresolved, do them **before** Phase 5's restart — ideally as part of Phase 4, while the old gateway is still up. They are the difference between a clean restart and an outage. Note them in the release summary so the user knows extra steps are coming.
+
+### Winning the state lock
+
+Several migrations need exclusive ownership of the state directory and will silently skip with `gateway already running (pid N); lock timeout` otherwise. `openclaw gateway stop` is not sufficient: it refuses the operator service without `--force`, and the service manager's keep-alive restarts the process before the migration can take the lock.
+
+To get a genuine exclusive window:
+
+```bash
+launchctl bootout gui/$(id -u)/<serviceLabel>          # macOS
+pkill -f "openclaw/dist/index.js gateway"
+```
+
+Confirm nothing is listening on the configured port before running migrations.
+
+### Reading a silent crash-loop
+
+If the gateway crash-loops with `last exit code = 1` and no error in the log, the service is discarding stderr. Reproduce in the foreground on a spare port with the service environment sourced:
+
+```bash
+set -a; . ~/.openclaw/service-env/<serviceLabel>.env; set +a
+node "$(openclaw update status --json | jq -r '.update.root')/dist/index.js" gateway --port 18999
+```
+
+The real `Gateway failed to start: ...` line appears on stderr.
+
 ## Snapshot JSON shape
 
 ```json
