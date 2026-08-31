@@ -118,7 +118,11 @@ Announce a short release summary:
 - Counts: channels configured, crons configured, plugins loaded, skills available
 - `doctor` status, `config validate` status
 
+Also run the **legacy-state readiness pre-check** documented in `playbooks/preflight-inventory.md`: legacy exec approvals, legacy session store, plugin capability consent, legacy workspace setup state, and the multi-agent ownership stamp. These gate gateway/channel startup on newer versions, `doctor --fix` does not perform them despite advising it, and the service discards stderr so the failure is invisible after the restart. Checking them here — while the old version is still serving — is the difference between a clean restart and an outage.
+
 **Gate (anomaly):** If baseline doctor is red or config validate fails, refuse to proceed. Hand off to `openclaw-troubleshooting`.
+
+**Gate (anomaly):** If any legacy-state gate is unresolved, surface it in the release summary and plan to clear it during Phase 4, before the Phase 5 restart. Do not defer it to "we'll see if it restarts."
 
 **Gate (the one approval gate):** Otherwise, ask the user to confirm the upgrade from `<installed>` to `<target>` before advancing. This is the only routine approval gate; after this yes, Phases 2-8 run automatically and only stop on anomalies.
 
@@ -163,6 +167,8 @@ See `playbooks/cli-update.md` for install-kind notes (pnpm/npm/brew/git-checkout
 ### Phase 5 — Gateway restart
 
 The new CLI is on disk but the running gateway process is still on the old binary. It needs to be restarted for the update to take effect.
+
+**Before restarting, confirm the Phase 1 legacy-state gates are clear** — exec approvals, session store, plugin consent, workspace setup state, ownership stamp. Once the gateway goes down, an unresolved gate turns a restart into an outage, and the failure reason is discarded to `/dev/null` rather than logged. If any migration needs exclusive state ownership, note that `gateway stop` alone does not provide it (see "Winning the state lock" in `playbooks/preflight-inventory.md`).
 
 **Three-step sequence** (the `enable` step is mandatory — `bootstrap` will fail without it after a `gateway stop`):
 
